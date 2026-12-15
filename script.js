@@ -34,6 +34,7 @@ function setupEditor(){
   $('#signOut').addEventListener('click',async()=>{await supabaseClient.auth.signOut();session=null;updateEditorAccess()});
   $('#publishLocal').addEventListener('click',publishLegacyDraft);
   $('.editor-intro').textContent='Suas alterações são compartilhadas com todo mundo que abrir o site.';
+  $('.privacy-note').textContent='Textos, fotos e música ficam no banco compartilhado do site. Somente a conta autorizada pode fazer alterações.';
   if(!intro)panel.insertBefore(document.createElement('p'),gate);
   updateEditorAccess();
 }
