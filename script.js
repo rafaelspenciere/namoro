@@ -5,7 +5,7 @@ const dbName='nosso-lugar-db',storeName='media';
 const $=s=>document.querySelector(s);
 const escapeHTML=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const supabaseClient=window.supabase.createClient(window.SUPABASE_CONFIG.url,window.SUPABASE_CONFIG.publishableKey);
-let state={...defaults},session=null,legacyDraft=readLegacyDraft(),authMessage='',filmItems=[],filmIndex=0,lightboxIndex=0,filmTimer=null,quizIndex=0,quizScore=0,quizAnswered=false;
+let state={...defaults},session=null,siteAuthorized=false,chatChannel=null,seenChatIds=new Set(),legacyDraft=readLegacyDraft(),authMessage='',filmItems=[],filmIndex=0,lightboxIndex=0,filmTimer=null,quizIndex=0,quizScore=0,quizAnswered=false;
 
 function readLegacyDraft(){try{const value=JSON.parse(localStorage.getItem('nossoLugar')||'null');if(!value)return null;const changed=['couple','date','headline','story','letter','signoff','cover','songTitle','songArtist','songData'].some(k=>value[k]&&value[k]!==defaults[k]);return changed||(value.photos||[]).length?value:null}catch{return null}}
 function openDB(){return new Promise((resolve,reject)=>{const req=indexedDB.open(dbName,1);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})}
@@ -42,30 +42,42 @@ function setupEditor(){
 
 function updateEditorAccess(){
   const allowed=session?.user?.email?.toLowerCase()===ADMIN_EMAIL;
-  $('#authGate').hidden=allowed;$('#sessionBar').hidden=!allowed;$('#editorForm').hidden=!allowed;$('#sessionEmail').textContent=allowed?session.user.email:'';
+  $('#authGate').hidden=Boolean(session);$('#sessionBar').hidden=!allowed;$('#editorForm').hidden=!allowed;$('#sessionEmail').textContent=allowed?session.user.email:'';
+  $('.editor-intro').textContent=allowed?'Suas alterações são compartilhadas com todo mundo que abrir o site.':'A visualização é compartilhada entre vocês; a edição fica na conta do Rafael.';
   $('#migrationNotice').hidden=!(allowed&&legacyDraft);render();if(allowed)fillEditorForm();
 }
 function fillEditorForm(){const form=$('#editorForm');form.elements.couple.value=state.couple||'';form.elements.date.value=state.date||'';form.elements.headline.value=state.headline||'';form.elements.story.value=state.story||'';form.elements.letter.value=state.letter||'';form.elements.signoff.value=state.signoff||'';form.elements.quiz.value=quizToText(state.quiz)}
 function quizToText(quiz){return (quiz||defaults.quiz).map(item=>[item.question,item.options[item.answer],...item.options.filter((_,i)=>i!==item.answer)].join(' | ')).join('\n')}
 function parseQuiz(text){const parsed=text.split(/\r?\n/).map(line=>line.split('|').map(part=>part.trim())).filter(parts=>parts.length>=4&&parts[0]&&parts[1]&&parts[2]&&parts[3]).slice(0,8).map(([question,correct,...wrong])=>({question,options:[correct,...wrong.slice(0,2)],answer:0}));return parsed.length?parsed:defaults.quiz}
 async function sendAccessLink(event){
-  event.preventDefault();const form=event.currentTarget,email=form.elements.email.value.trim().toLowerCase(),status=$('#loginStatus');
-  if(email!==ADMIN_EMAIL){status.textContent='Esse e-mail não tem acesso ao painel.';return}
-  status.textContent='Enviando link seguro…';
-  const {error}=await supabaseClient.auth.signInWithOtp({email,options:{emailRedirectTo:`${location.origin}${location.pathname}`,shouldCreateUser:true}});
-  status.textContent=error?`Não foi possível enviar o link. ${error.message}`:`Link enviado para ${email}. Abra o e-mail neste navegador para liberar a edição.`;
+  event.preventDefault();const form=event.currentTarget,email=form.elements.email.value.trim().toLowerCase(),status=form.querySelector('.upload-status');
+  status.textContent='Solicitando seu link seguro…';
+  const {error}=await supabaseClient.functions.invoke('request-site-access',{body:{email}});
+  status.textContent=error?'Não foi possível solicitar o link agora. Tente novamente em instantes.':'Se este e-mail tiver acesso, o link chegará em instantes.';
 }
 
+async function signedMediaUrl(path,fallback=''){
+  if(!path)return fallback||'';
+  const {data,error}=await supabaseClient.storage.from(STORAGE_BUCKET).createSignedUrl(path,604800);
+  if(error){console.error('Falha ao liberar mídia privada:',error);return ''}
+  return data.signedUrl;
+}
 async function loadSharedContent(){
+  if(!session)return false;
   const {data,error}=await supabaseClient.from('namoro_site').select('content').eq('id','main').maybeSingle();
   if(error){console.error('Falha ao carregar o conteúdo compartilhado:',error);return false}
-  if(data?.content)state={...defaults,...data.content};render();return true;
+  if(!data?.content)return false;
+  state={...defaults,...data.content};
+  state.cover=await signedMediaUrl(state.coverPath,state.cover);
+  state.songData=await signedMediaUrl(state.songPath,state.songData);
+  state.photos=await Promise.all((state.photos||[]).map(async photo=>({...photo,url:await signedMediaUrl(photo.path,photo.url)})));
+  render();return true;
 }
 async function uploadMedia(file,folder){
   if(file.size>50*1024*1024)throw new Error('Cada arquivo precisa ter menos de 50 MB.');
   const safeName=file.name.toLowerCase().replace(/[^a-z0-9.-]+/g,'-').replace(/^-|-$/g,'');const path=`${folder}/${Date.now()}-${crypto.randomUUID()}-${safeName}`;
   const {error}=await supabaseClient.storage.from(STORAGE_BUCKET).upload(path,file,{contentType:file.type,upsert:false});if(error)throw error;
-  const {data}=supabaseClient.storage.from(STORAGE_BUCKET).getPublicUrl(path);return {path,url:data.publicUrl};
+  const {data:signed,error:signedError}=await supabaseClient.storage.from(STORAGE_BUCKET).createSignedUrl(path,604800);if(signedError)throw signedError;return {path,url:signed.signedUrl};
 }
 async function saveSharedContent(next,files={}){
   if(session?.user?.email?.toLowerCase()!==ADMIN_EMAIL)throw new Error('Entre com o e-mail autorizado antes de salvar.');
@@ -129,7 +141,56 @@ $('#audioPlayer').addEventListener('timeupdate',()=>{const audio=$('#audioPlayer
 $('#addMemory').addEventListener('click',()=>{$('#openEditor').click();if(!$('#editorForm').hidden)$('#editorForm').elements.photos.click()});
 $('#resetContent').addEventListener('click',async()=>{if(!confirm('Voltar o conteúdo compartilhado ao começo?'))return;const old=state;try{await saveSharedContent({...defaults,photos:[]});const paths=[old.coverPath,old.songPath,...(old.photos||[]).map(p=>p.path)].filter(Boolean);if(paths.length)await supabaseClient.storage.from(STORAGE_BUCKET).remove(paths);closeEditor()}catch(error){$('#uploadStatus').textContent=`Não foi possível restaurar. ${error.message}`}});
 
+function appendChatMessage(message){
+  if(!message?.id||seenChatIds.has(message.id))return;
+  seenChatIds.add(message.id);const list=$('#chatMessages'),mine=message.sender_email?.toLowerCase()===session?.user?.email?.toLowerCase();
+  const bubble=document.createElement('article');bubble.className=`chat-bubble ${mine?'mine':'theirs'}`;
+  const who=document.createElement('span');who.className='chat-sender';who.textContent=mine?'Você':'Meu amor';
+  const body=document.createElement('p');body.textContent=message.body;
+  const time=document.createElement('time');time.dateTime=message.created_at;time.textContent=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'}).format(new Date(message.created_at));
+  bubble.append(who,body,time);list.append(bubble);list.scrollTop=list.scrollHeight;
+}
+async function loadChat(){
+  const status=$('#chatStatus');status.textContent='Carregando as mensagens…';seenChatIds.clear();$('#chatMessages').replaceChildren();
+  const {data,error}=await supabaseClient.from('couple_messages').select('id,sender_email,body,created_at').order('created_at',{ascending:true}).limit(100);
+  if(error){status.textContent='O chat não conseguiu conectar agora.';console.error(error);return}
+  data.forEach(appendChatMessage);status.textContent='Só vocês dois • mensagens ao vivo';
+}
+function connectChat(){
+  if(chatChannel||!siteAuthorized)return;
+  chatChannel=supabaseClient.channel('namoro-live-chat').on('postgres_changes',{event:'INSERT',schema:'public',table:'couple_messages'},payload=>appendChatMessage(payload.new)).subscribe(status=>{if(status==='SUBSCRIBED')$('#chatStatus').textContent='Conectados agora • mensagens ao vivo';else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')$('#chatStatus').textContent='Reconectando ao cantinho de vocês…'});
+}
+async function disconnectChat(){
+  if(chatChannel){await supabaseClient.removeChannel(chatChannel);chatChannel=null}
+  seenChatIds.clear();$('#chatMessages').replaceChildren();
+}
+async function activateSiteSession(nextSession){
+  session=nextSession||null;let allowed=false;
+  if(session)allowed=await loadSharedContent();
+  siteAuthorized=allowed;document.body.classList.toggle('site-unlocked',allowed);$('#privateGate').hidden=allowed;
+  $('#retryAccess').hidden=!(session&&!allowed);
+  $('#privateLoginStatus').textContent=session&&!allowed?'Este e-mail não tem acesso a este espaço.':'';
+  if(!allowed){state={...defaults};render();await disconnectChat()}
+  updateEditorAccess();
+  if(allowed){await loadChat();connectChat()}
+}
+const prompts=['Qual lembrança nossa sempre faz você sorrir?','Que lugar você quer conhecer comigo?','Qual pequeno gesto meu deixa seu dia melhor?','Que música combina com um dia perfeito nosso?','Qual sonho você quer realizar ao meu lado?','Qual foi um momento simples que virou especial?','O que você gostaria que a gente repetisse mais vezes?'];
+function renderDailyPrompt(){const day=new Date();const index=(day.getFullYear()*372+day.getMonth()*31+day.getDate())%prompts.length;$('#dailyPromptText').textContent=prompts[index]}
+$('#privateLoginForm').addEventListener('submit',sendAccessLink);
+$('#retryAccess').addEventListener('click',()=>supabaseClient.auth.signOut());
+$('#chatForm').addEventListener('submit',async event=>{
+  event.preventDefault();if(!siteAuthorized||!session)return;
+  const input=$('#chatInput'),status=$('#chatStatus'),body=input.value.trim();if(!body)return;
+  if(body.length>2000){status.textContent='A mensagem pode ter até 2.000 caracteres.';return}
+  status.textContent='Enviando…';
+  const {error}=await supabaseClient.from('couple_messages').insert({sender_email:session.user.email.toLowerCase(),body});
+  if(error){status.textContent='Não foi possível enviar. Tente de novo.';console.error(error);return}
+  input.value='';status.textContent='Enviada agora ♡';
+});
+$('#sendPrompt').addEventListener('click',()=>{const input=$('#chatInput');input.value=$('#dailyPromptText').textContent;input.focus();input.setSelectionRange(input.value.length,input.value.length)});
+$('#chatLogout').addEventListener('click',()=>supabaseClient.auth.signOut());
+renderDailyPrompt();
 setupEditor();render();
-supabaseClient.auth.onAuthStateChange((_event,nextSession)=>{session=nextSession?.user?.email?.toLowerCase()===ADMIN_EMAIL?nextSession:null;updateEditorAccess()});
-(async()=>{const [{data:{session:current}}]=await Promise.all([supabaseClient.auth.getSession(),loadSharedContent()]);session=current?.user?.email?.toLowerCase()===ADMIN_EMAIL?current:null;updateEditorAccess()})();
+supabaseClient.auth.onAuthStateChange((_event,nextSession)=>{setTimeout(()=>activateSiteSession(nextSession),0)});
+(async()=>{const {data:{session:current}}=await supabaseClient.auth.getSession();await activateSiteSession(current)})();
 
