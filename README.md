@@ -12,9 +12,9 @@ Use o botão **Personalizar** no topo do site para mudar os nomes, a data, a fra
 
 As alterações do painel são guardadas no navegador e dispositivo em que foram feitas. Elas não alteram automaticamente os arquivos publicados no GitHub e não são sincronizadas com outros aparelhos. Para mostrar fotos e música a outras pessoas, inclua os arquivos no repositório e atualize o site, ou use imagens e músicas hospedadas em links públicos.
 
-## Publicar com GitHub Pages
+## Publicação
 
-Nas configurações do repositório, abra **Pages**, escolha **Deploy from a branch**, selecione a branch `main` e a pasta `/ (root)`, e salve. O endereço será `https://rafaelspenciere.github.io/namoro/` depois que a publicação terminar.
+O GitHub Pages está habilitado na branch `main`, usando a pasta `/ (root)`. Cada atualização nessa branch publica a nova versão. Endereço: <https://rafaelspenciere.github.io/namoro/>.
 
 ## Arquivos
 
