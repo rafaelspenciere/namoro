@@ -167,7 +167,7 @@ async function disconnectChat(){
 async function activateSiteSession(nextSession){
   session=nextSession||null;let allowed=false;
   if(session)allowed=await loadSharedContent();
-  siteAuthorized=allowed;document.body.classList.toggle('site-unlocked',allowed);$('#privateGate').hidden=allowed;
+  siteAuthorized=allowed;document.body.classList.toggle('site-unlocked',allowed);document.body.classList.toggle('site-locked',!allowed);$('#privateGate').hidden=allowed;
   $('#retryAccess').hidden=!(session&&!allowed);
   $('#privateLoginStatus').textContent=session&&!allowed?'Este e-mail não tem acesso a este espaço.':'';
   if(!allowed){state={...defaults};render();await disconnectChat()}
